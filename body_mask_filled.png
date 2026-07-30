@@ -1,0 +1,9 @@
+import json
+
+data = json.load(open("scripts/out/body_parts.json"))
+for name, part in data.items():
+    tip = part["tip"]
+    pts = ", ".join(f"{{ x: {x:.4f}, y: {y:.4f} }}" for x, y in part["points"])
+    print(f"--- {name} (tip {tip[0]:.4f},{tip[1]:.4f}) ---")
+    print(f"[{pts}]")
+    print()

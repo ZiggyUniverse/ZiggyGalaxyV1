@@ -1,0 +1,132 @@
+import { useFrame } from '@react-three/fiber';
+import { useMemo, useRef } from 'react';
+import * as THREE from 'three';
+
+const branches = [
+  [new THREE.Vector3(-1.72, 1.16, 0), new THREE.Vector3(1.65, 1.02, 0)],
+  [new THREE.Vector3(1.55, 1.02, 0), new THREE.Vector3(-1.34, -1.03, 0)],
+  [new THREE.Vector3(-1.42, -1.04, 0), new THREE.Vector3(1.72, -0.9, 0)],
+] as const;
+
+function hash(value: number) {
+  return (Math.sin(value * 127.1) * 43758.5453) % 1;
+}
+
+function FilamentField() {
+  const meshRef = useRef<THREE.LineSegments>(null);
+  const sampleCount = 42;
+  const geometry = useMemo(() => {
+    const fieldGeometry = new THREE.BufferGeometry();
+    const positions = new Float32Array(branches.length * (sampleCount - 1) * 2 * 3);
+    const progress = new Float32Array(branches.length * (sampleCount - 1) * 2);
+    let vertex = 0;
+    branches.forEach(([, end], branchIndex) => {
+      for (let sample = 0; sample < sampleCount - 1; sample += 1) {
+        const startProgress = sample / (sampleCount - 1);
+        const endProgress = (sample + 1) / (sampleCount - 1);
+        [startProgress, endProgress].forEach((value) => {
+          positions[vertex * 3] = THREE.MathUtils.lerp(branches[branchIndex][0].x, end.x, value);
+          positions[vertex * 3 + 1] = THREE.MathUtils.lerp(branches[branchIndex][0].y, end.y, value);
+          positions[vertex * 3 + 2] = 0;
+          progress[vertex] = value + branchIndex * 0.37;
+          vertex += 1;
+        });
+      }
+    });
+    fieldGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    fieldGeometry.setAttribute('aProgress', new THREE.BufferAttribute(progress, 1));
+    return fieldGeometry;
+  }, []);
+  const material = useMemo(() => new THREE.ShaderMaterial({
+    uniforms: { uTime: { value: 0 } },
+    vertexShader: `
+      uniform float uTime;
+      attribute float aProgress;
+      varying float vPulse;
+      varying float vProgress;
+      void main() {
+        vec3 displaced = position;
+        float wave = sin(aProgress * 42.0 - uTime * 4.0) * 0.012;
+        displaced.x += sin(aProgress * 29.0 + uTime * 1.9) * 0.009;
+        displaced.y += cos(aProgress * 37.0 - uTime * 2.3) * 0.009;
+        displaced.z += wave + sin(aProgress * 17.0 + uTime * 1.7) * 0.008;
+        vPulse = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(aProgress * 31.0 - uTime * 5.0), 8.0);
+        vProgress = aProgress;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(displaced, 1.0);
+      }
+    `,
+    fragmentShader: `
+      varying float vPulse;
+      varying float vProgress;
+      void main() {
+        vec3 color = mix(vec3(0.16, 0.03, 0.55), vec3(0.34, 0.75, 1.0), vPulse);
+        float dash = fract(vProgress * 15.0 - vPulse * 1.8);
+        float strand = smoothstep(0.08, 0.24, dash) * smoothstep(0.96, 0.7, dash);
+        gl_FragColor = vec4(color * (0.35 + vPulse * 0.9), strand * (0.06 + vPulse * 0.34));
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  }), []);
+  useFrame(({ clock }) => { material.uniforms.uTime.value = clock.elapsedTime; });
+  return <lineSegments ref={meshRef} geometry={geometry} material={material} frustumCulled={false} />;
+}
+
+function ArcField() {
+  const meshRef = useRef<THREE.LineSegments>(null);
+  const arcCount = 18;
+  const segmentsPerArc = 5;
+  const geometry = useMemo(() => {
+    const positions = new Float32Array(arcCount * segmentsPerArc * 2 * 3);
+    return new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  }, []);
+  const material = useMemo(() => new THREE.ShaderMaterial({
+    uniforms: { uTime: { value: 0 } },
+    vertexShader: 'void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `
+      uniform float uTime;
+      void main() {
+        float pulse = pow(0.5 + 0.5 * sin(uTime * 9.0), 12.0);
+        gl_FragColor = vec4(0.38, 0.78, 1.0, 0.08 + pulse * 0.62);
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  }), []);
+  useFrame(({ clock }) => {
+    const mesh = meshRef.current;
+    if (!mesh) return;
+    const time = clock.elapsedTime;
+    const positions = geometry.getAttribute('position') as THREE.BufferAttribute;
+    let vertex = 0;
+    for (let arc = 0; arc < arcCount; arc += 1) {
+      const branchIndex = arc % branches.length;
+      const start = branches[branchIndex][0];
+      const end = branches[branchIndex][1];
+      const anchor = 0.16 + (arc * 0.173) % 0.68;
+      const base = start.clone().lerp(end, anchor);
+      const tangent = end.clone().sub(start).normalize();
+      const normal = new THREE.Vector3(-tangent.y, tangent.x, 0);
+      const length = 0.08 + (arc % 4) * 0.025;
+      for (let segment = 0; segment < segmentsPerArc; segment += 1) {
+        const first = segment / segmentsPerArc;
+        const second = (segment + 1) / segmentsPerArc;
+        [first, second].forEach((progress) => {
+          const offset = Math.sin(progress * 18.0 + arc * 2.4 + time * (2.2 + arc % 3)) * length;
+          const point = base.clone().add(tangent.clone().multiplyScalar((progress - 0.5) * length * 0.45)).add(normal.clone().multiplyScalar(offset));
+          positions.setXYZ(vertex, point.x, point.y, 0.015 + Math.sin(progress * 11.0 + arc) * 0.018);
+          vertex += 1;
+        });
+      }
+    }
+    positions.needsUpdate = true;
+    material.uniforms.uTime.value = time;
+  });
+  return <lineSegments ref={meshRef} geometry={geometry} material={material} frustumCulled={false} />;
+}
+
+export default function EnergyField() {
+  return <group><FilamentField /><ArcField /></group>;
+}

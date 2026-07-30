@@ -1,0 +1,86 @@
+import { useEffect, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
+import { touchSignal } from '../voice';
+
+export default function ZiggyEntityLayer() {
+  const [pressed, setPressed] = useState(false);
+  const [response, setResponse] = useState({ accent: '#b98dff', active: false, label: '' });
+  const [audioEq, setAudioEq] = useState({ high: 0.32, mid: 0.32, bass: 0.32, volume: 0.32 });
+  const [tilt, setTilt] = useState({ x: 0, y: 0 });
+  const origin = useRef({ x: 0, y: 0 });
+
+  useEffect(() => {
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPressed(false);
+    };
+    window.addEventListener('keydown', handleKey);
+    const handleTabResponse = (event: Event) => {
+      const detail = (event as CustomEvent<{ accent?: string; label?: string }>).detail;
+      setResponse({ accent: detail?.accent || '#b98dff', active: true, label: detail?.label || '' });
+      window.setTimeout(() => setResponse(current => ({ ...current, active: false })), 420);
+    };
+    const handleVoiceResponse = (event: Event) => {
+      const detail = (event as CustomEvent<{ phase?: string; accent?: string; text?: string }>).detail;
+      if (!detail || !['speaking', 'audio', 'listening'].includes(String(detail.phase))) return;
+      setResponse(current => ({
+        accent: detail.accent || current.accent,
+        active: true,
+        label: current.label,
+      }));
+      window.setTimeout(() => setResponse(current => ({ ...current, active: false })), detail.phase === 'audio' ? 260 : 520);
+    };
+    window.addEventListener('ziggy:tab-response', handleTabResponse);
+    window.addEventListener('ziggy:voice', handleVoiceResponse);
+    const handleAudioEq = (event: Event) => {
+      const detail = (event as CustomEvent<{ high?: number; mid?: number; bass?: number; volume?: number }>).detail || {};
+      setAudioEq({
+        high: Math.max(0.28, Math.min(1, Number(detail.high) || 0)),
+        mid: Math.max(0.28, Math.min(1, Number(detail.mid) || 0)),
+        bass: Math.max(0.28, Math.min(1, Number(detail.bass) || 0)),
+        volume: Math.max(0.28, Math.min(1, Number(detail.volume) || 0)),
+      });
+    };
+    window.addEventListener('ziggy:audio-eq', handleAudioEq);
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      window.removeEventListener('ziggy:tab-response', handleTabResponse);
+      window.removeEventListener('ziggy:voice', handleVoiceResponse);
+      window.removeEventListener('ziggy:audio-eq', handleAudioEq);
+    };
+  }, []);
+
+  return <div
+    className={`ziggy-entity-layer ${pressed ? 'is-pressed' : ''} ${response.active ? 'is-responding' : ''}`}
+    style={{ '--ziggy-accent': response.accent } as CSSProperties}
+    onPointerDown={event => { touchSignal('ziggy-entity-touch'); event.currentTarget.setPointerCapture(event.pointerId); origin.current = { x: event.clientX, y: event.clientY }; setPressed(true); }}
+    onPointerMove={event => { if (pressed) setTilt({ x: Math.max(-5, Math.min(5, (event.clientY - origin.current.y) / 28)), y: Math.max(-6, Math.min(6, (event.clientX - origin.current.x) / 28)) }); }}
+    onPointerUp={() => { setPressed(false); setTilt({ x: 0, y: 0 }); }}
+    onPointerCancel={() => { setPressed(false); setTilt({ x: 0, y: 0 }); }}
+    aria-label={`Interactive Ziggy cutout${response.label ? ` responding to ${response.label}` : ''}`}
+  >
+    <div className="ziggy-entity-halo" />
+    <div className="ziggy-entity-stack" style={{ transform: `perspective(1200px) rotateX(${tilt.x}deg) rotateY(${tilt.y}deg)` }}>
+      <img className="ziggy-layer ziggy-layer-depth ziggy-layer-depth-1" src="/reference/ZiggyEntity.png" alt="" draggable="false" />
+      <img className="ziggy-layer ziggy-layer-depth ziggy-layer-depth-2" src="/reference/ZiggyEntity.png" alt="" draggable="false" />
+      <img className="ziggy-layer ziggy-layer-depth ziggy-layer-depth-3" src="/reference/ZiggyEntity.png" alt="" draggable="false" />
+      <img className="ziggy-layer ziggy-layer-depth ziggy-layer-depth-4" src="/reference/ZiggyEntity.png" alt="" draggable="false" />
+      <img className="ziggy-layer ziggy-layer-depth ziggy-layer-depth-5" src="/reference/ZiggyEntity.png" alt="" draggable="false" />
+      <img className="ziggy-layer ziggy-layer-high-pass" src="/reference/ZiggyEntity.png" alt="" draggable="false" />
+    </div>
+    <img className="ziggy-layer ziggy-layer-top" src="/reference/ZiggyEntity.png" alt="" draggable="false" />
+    <div
+      className="ziggy-third-eye"
+      aria-label="Live three-band audio equaliser"
+      style={{
+        '--eq-high': audioEq.high,
+        '--eq-mid': audioEq.mid,
+        '--eq-bass': audioEq.bass,
+        '--eq-volume': audioEq.volume,
+      } as CSSProperties}
+    >
+      <span className="third-eye-light third-eye-high" />
+      <span className="third-eye-light third-eye-mid" />
+      <span className="third-eye-light third-eye-bass" />
+    </div>
+  </div>;
+}

@@ -1,0 +1,23 @@
+export const guideFieldShader = `
+  float segmentDistance(vec3 point, vec3 start, vec3 end, out vec3 tangent) {
+    vec3 direction = end - start;
+    float projection = clamp(dot(point - start, direction) / dot(direction, direction), 0.0, 1.0);
+    vec3 closest = start + direction * projection;
+    tangent = normalize(direction);
+    return length(point - closest);
+  }
+
+  float zGuideDistance(vec3 point, out vec3 guideTangent, out float branch) {
+    vec3 tangentA;
+    vec3 tangentB;
+    vec3 tangentC;
+    float distanceA = segmentDistance(point, vec3(-1.72, 1.16, 0.0), vec3(1.65, 1.02, 0.0), tangentA);
+    float distanceB = segmentDistance(point, vec3(1.55, 1.02, 0.0), vec3(-1.34, -1.03, 0.0), tangentB);
+    float distanceC = segmentDistance(point, vec3(-1.42, -1.04, 0.0), vec3(1.72, -0.9, 0.0), tangentC);
+    float minimumDistance = min(distanceA, min(distanceB, distanceC));
+    if (distanceA < distanceB && distanceA < distanceC) { guideTangent = tangentA; branch = 0.0; }
+    else if (distanceB < distanceC) { guideTangent = tangentB; branch = 1.0; }
+    else { guideTangent = tangentC; branch = 2.0; }
+    return minimumDistance;
+  }
+`;

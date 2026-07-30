@@ -1,0 +1,308 @@
+import { useEffect, useState } from "react";
+
+
+export default function WalletCommand(){
+
+
+    const [wallet,setWallet] = useState("");
+    const [network,setNetwork] = useState("ethereum");
+    const [balance,setBalance] = useState("0");
+    const [saved,setSaved] = useState(false);
+
+
+
+    async function loadWallet(){
+
+
+        try{
+
+            const response =
+                await fetch(
+                    "/api/wallet/state"
+                );
+
+
+            const data =
+                await response.json();
+
+
+            setWallet(
+                data.wallet || ""
+            );
+
+
+            setNetwork(
+                data.network || "ethereum"
+            );
+
+
+            setBalance(
+                data.balance || "0"
+            );
+
+
+        }
+        catch(err){
+
+            console.log(
+                "Wallet not connected"
+            );
+
+        }
+
+    }
+
+
+
+
+    async function saveWallet(){
+
+
+        await fetch(
+            "/api/wallet/update",
+            {
+
+                method:"POST",
+
+                headers:{
+                    "Content-Type":
+                    "application/json"
+                },
+
+
+                body:JSON.stringify({
+
+                    wallet,
+
+                    network
+
+                })
+
+            }
+        );
+
+
+        setSaved(true);
+
+
+        setTimeout(
+            ()=>setSaved(false),
+            3000
+        );
+
+
+    }
+
+
+
+
+
+    useEffect(()=>{
+
+        loadWallet();
+
+    },[]);
+
+
+
+
+
+return (
+
+<div className="wallet-command">
+
+
+    <div className="wallet-header">
+
+
+        <div className="wallet-orb">
+        </div>
+
+
+        <div>
+
+            <h1>
+                FINANCIAL COMMAND CORE
+            </h1>
+
+
+            <p>
+                Wallet infrastructure and asset control
+            </p>
+
+        </div>
+
+
+    </div>
+
+
+
+
+
+    <div className="wallet-grid">
+
+
+        <div className="wallet-card">
+
+
+            <label>
+                Primary Wallet
+            </label>
+
+
+            <input
+
+                value={wallet}
+
+                onChange={
+                    e=>
+                    setWallet(
+                        e.target.value
+                    )
+                }
+
+                placeholder="
+                Enter wallet address
+                "
+
+            />
+
+
+        </div>
+
+
+
+
+
+        <div className="wallet-card">
+
+
+            <label>
+                Network
+            </label>
+
+
+            <select
+
+            value={network}
+
+            onChange={
+                e=>
+                setNetwork(
+                    e.target.value
+                )
+            }
+
+            >
+
+                <option>
+                    ethereum
+                </option>
+
+                <option>
+                    base
+                </option>
+
+
+                <option>
+                    polygon
+                </option>
+
+
+                <option>
+                    arbitrum
+                </option>
+
+
+            </select>
+
+
+        </div>
+
+
+
+
+
+        <div className="wallet-card">
+
+
+            <label>
+                Current Balance
+            </label>
+
+
+            <strong>
+
+                {balance}
+
+            </strong>
+
+
+            <span>
+                ETH
+            </span>
+
+
+        </div>
+
+
+
+    </div>
+
+
+
+
+
+<button
+
+className="command-button"
+
+onClick={saveWallet}
+
+>
+
+    {saved
+    ?
+    "CONNECTED"
+    :
+    "SAVE WALLET CONFIG"
+    }
+
+
+</button>
+
+
+
+
+
+<div className="wallet-status">
+
+
+    <div>
+        🟢 Network Online
+    </div>
+
+
+    <div>
+        🔐 Secure Configuration
+    </div>
+
+
+    <div>
+        🤖 Ziggy Monitoring
+    </div>
+
+
+</div>
+
+
+
+
+</div>
+
+);
+
+
+}
+
+

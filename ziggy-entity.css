@@ -1,0 +1,72 @@
+import { useEffect, useState } from "react";
+
+interface Props {
+    message: string;
+    thinking?: boolean;
+}
+
+export default function ZiggyWhisper({
+    message,
+    thinking = false
+}: Props) {
+
+    const [lines, setLines] = useState<string[]>([]);
+
+    useEffect(() => {
+
+        if (!message) return;
+
+        const split = message
+            .split("\n")
+            .filter(l => l.trim() !== "");
+
+        setLines(prev => {
+
+            const next = [...prev, ...split];
+
+            return next.slice(-4);
+
+        });
+
+        const timer = setTimeout(() => {
+
+            setLines([]);
+
+        }, 10000);
+
+        return () => clearTimeout(timer);
+
+    }, [message]);
+
+    return (
+
+        <div className="ziggy-whisper">
+
+            {thinking && (
+                <div className="thinking-wave">
+                    ● ● ●
+                </div>
+            )}
+
+            {lines.map((line, i) => (
+
+                <div
+                    key={i}
+                    className="whisper-line"
+                    style={{
+                        opacity: (i + 1) / lines.length,
+                        transform: `translateY(${(lines.length - i) * -8}px)`
+                    }}
+                >
+                    {line}
+                </div>
+
+            ))}
+
+        </div>
+
+    );
+
+}
+
+

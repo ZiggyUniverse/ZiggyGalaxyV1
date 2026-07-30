@@ -1,0 +1,221 @@
+"""
+Analyze public/reference/ziggy-master.jpg to derive an accurate, pixel-grounded
+body silhouette mask using a brightness threshold (Ziggy is the brightest,
+glow-outlined region against a dark cosmic background).
+
+Outputs (into scripts/out/):
+  - luminance.png      grayscale luminance map
+  - threshold.png      binary bright-mask before component filtering
+  - body_mask.png      final cleaned largest-component mask (white = body)
+  - overlay.png        body_mask edge drawn over the original image (green)
+  - body_polygon.json  simplified polygon of the body silhouette in fractional
+                        image coordinates (0..1), ready to paste into the app
+"""
+import json
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw
+from scipy import ndimage
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "public" / "reference" / "ziggy-master.jpg"
+OUT = Path(__file__).resolve().parent / "out"
+OUT.mkdir(exist_ok=True)
+
+img = Image.open(SRC).convert("RGB")
+w, h = img.size
+arr = np.asarray(img).astype(np.float32)
+
+# Perceptual luminance
+lum = 0.2126 * arr[..., 0] + 0.7152 * arr[..., 1] + 0.0722 * arr[..., 2]
+Image.fromarray(lum.astype(np.uint8)).save(OUT / "luminance.png")
+
+# Threshold: Ziggy is described as the brightest, glow-outlined area.
+# Use a percentile-based threshold so it adapts regardless of exact exposure.
+threshold = np.percentile(lum, 93)
+bright = lum > threshold
+Image.fromarray((bright * 255).astype(np.uint8)).save(OUT / "threshold.png")
+
+# Clean small noise (stars) with binary opening, then close small gaps.
+cleaned = ndimage.binary_opening(bright, structure=np.ones((3, 3)), iterations=1)
+cleaned = ndimage.binary_closing(cleaned, structure=np.ones((5, 5)), iterations=2)
+
+# Label connected components; keep the largest (assume it's Ziggy's body).
+labeled, num = ndimage.label(cleaned, structure=np.ones((3, 3)))
+if num == 0:
+    raise SystemExit("No bright components found - lower the threshold")
+sizes = ndimage.sum(cleaned, labeled, range(1, num + 1))
+largest_label = np.argmax(sizes) + 1
+body_mask = labeled == largest_label
+
+print(f"Found {num} components. Largest label={largest_label} size={sizes[largest_label-1]:.0f}px "
+      f"({100*sizes[largest_label-1]/(w*h):.2f}% of image)")
+
+# Also report the next few largest components (could be moons/planets/debris)
+order = np.argsort(sizes)[::-1]
+for i in order[:10]:
+    lbl = i + 1
+    ys, xs = np.where(labeled == lbl)
+    cx, cy = xs.mean() / w, ys.mean() / h
+    bbox_w = (xs.max() - xs.min()) / w
+    bbox_h = (ys.max() - ys.min()) / h
+    area = sizes[i]
+    # crude circularity: area vs bbox area
+    fill_ratio = area / max(1, (xs.max() - xs.min() + 1) * (ys.max() - ys.min() + 1))
+    print(f"  label={lbl:3d} area={area:7.0f} center=({cx:.3f},{cy:.3f}) "
+          f"bbox=({bbox_w:.3f}x{bbox_h:.3f}) fill={fill_ratio:.2f}")
+
+Image.fromarray((body_mask * 255).astype(np.uint8)).save(OUT / "body_mask.png")
+
+# --- Merge all significant bright components into one "whole entity" mask ---
+# Ziggy's glow is not one solid blob (dark gaps split it into core / horns /
+# halo / spikes / eye-glow) so we merge every component above a small area
+# threshold, then visually confirm none of them are background moons.
+AREA_THRESHOLD = 0.0004 * w * h  # ~0.04% of image
+keep_labels = [i + 1 for i, s in enumerate(sizes) if s >= AREA_THRESHOLD]
+whole_entity = np.isin(labeled, keep_labels)
+print(f"\nMerging {len(keep_labels)} components (area >= {AREA_THRESHOLD:.0f}px) into whole-entity mask")
+for lbl in keep_labels:
+    ys, xs = np.where(labeled == lbl)
+    cx, cy = xs.mean() / w, ys.mean() / h
+    print(f"  keep label={lbl:3d} area={ndimage.sum(cleaned, labeled, lbl):7.0f} center=({cx:.3f},{cy:.3f})")
+
+# Close small gaps between the merged parts (bridges the dark separations
+# between core/horns/spikes) so the silhouette reads as one connected entity,
+# then keep only the largest connected piece after closing.
+whole_entity_closed = ndimage.binary_closing(whole_entity, structure=np.ones((13, 13)), iterations=1)
+we_labeled, we_num = ndimage.label(whole_entity_closed, structure=np.ones((3, 3)))
+we_sizes = ndimage.sum(whole_entity_closed, we_labeled, range(1, we_num + 1))
+we_largest = np.argmax(we_sizes) + 1
+whole_entity_final = we_labeled == we_largest
+Image.fromarray((whole_entity_final * 255).astype(np.uint8)).save(OUT / "whole_entity_mask.png")
+
+filled_whole = ndimage.binary_fill_holes(whole_entity_final)
+Image.fromarray((filled_whole * 255).astype(np.uint8)).save(OUT / "whole_entity_filled.png")
+
+overlay_whole = img.copy()
+draw_whole = ImageDraw.Draw(overlay_whole)
+eroded_we = ndimage.binary_erosion(filled_whole)
+boundary_we = filled_whole & ~eroded_we
+bys, bxs = np.where(boundary_we)
+for x, y in zip(bxs, bys):
+    draw_whole.point((int(x), int(y)), fill=(0, 255, 90))
+overlay_whole.save(OUT / "whole_entity_overlay.png")
+
+# Bright, small, solid blobs = candidate eye-glow points (dark socket around
+# a bright glowing pupil creates its own small bright component).
+print("\nCandidate eye-glow blobs (small + solid + bright, in upper-half of image):")
+for i, s in enumerate(sizes):
+    lbl = i + 1
+    if s < 500 or s > 6000:
+        continue
+    ys, xs = np.where(labeled == lbl)
+    cx, cy = xs.mean() / w, ys.mean() / h
+    if cy > 0.5:
+        continue
+    bbox_w = (xs.max() - xs.min() + 1)
+    bbox_h = (ys.max() - ys.min() + 1)
+    fill_ratio = s / max(1, bbox_w * bbox_h)
+    if fill_ratio > 0.4:
+        print(f"  label={lbl:3d} area={s:6.0f} center=({cx:.3f},{cy:.3f}) fill={fill_ratio:.2f}")
+
+
+# Fill interior holes (eye sockets, spiral gap) to get the solid silhouette,
+# then also keep the "holes" mask separately (candidate eye sockets etc.)
+filled = ndimage.binary_fill_holes(body_mask)
+holes = filled & ~body_mask
+Image.fromarray((filled * 255).astype(np.uint8)).save(OUT / "body_mask_filled.png")
+Image.fromarray((holes * 255).astype(np.uint8)).save(OUT / "holes.png")
+
+# Report hole components (candidates for eye sockets) within the head region
+hole_labeled, hole_num = ndimage.label(holes, structure=np.ones((3, 3)))
+hole_sizes = ndimage.sum(holes, hole_labeled, range(1, hole_num + 1)) if hole_num else []
+print(f"\nFound {hole_num} interior holes in the filled silhouette:")
+hole_order = np.argsort(hole_sizes)[::-1] if hole_num else []
+for i in hole_order[:10]:
+    lbl = i + 1
+    ys, xs = np.where(hole_labeled == lbl)
+    cx, cy = xs.mean() / w, ys.mean() / h
+    bbox_w = (xs.max() - xs.min()) / w
+    bbox_h = (ys.max() - ys.min()) / h
+    print(f"  hole={lbl:3d} area={hole_sizes[i]:7.0f} center=({cx:.3f},{cy:.3f}) bbox=({bbox_w:.3f}x{bbox_h:.3f})")
+
+# --- Trace each significant component as its OWN simplified polygon ---
+# Ziggy's glow is genuinely composed of separate bright parts (halo ring,
+# two horns, main core/hook, lower spike) with real dark gaps between them.
+# Forcing all of them into one polygon either rounds off the spike tips
+# (aggressive closing) or drops parts entirely (disconnected components).
+# Instead, trace each part on its own terms (its own centroid is valid since
+# each individual component is simply-connected/star-shaped) and report each
+# part's own sharp tip (its farthest point from its own centroid).
+def trace_component(mask_bool, global_center):
+    filled_part = ndimage.binary_fill_holes(mask_bool)
+    boundary_part = filled_part & ~ndimage.binary_erosion(filled_part)
+    pys, pxs = np.where(boundary_part)
+    pcy, pcx = pys.mean(), pxs.mean()
+    pangles = np.arctan2(pys - pcy, pxs - pcx)
+    N_LOCAL = 48
+    bucket = ((pangles + np.pi) / (2 * np.pi) * N_LOCAL).astype(int) % N_LOCAL
+    pts = []
+    for b in range(N_LOCAL):
+        sel = bucket == b
+        if not np.any(sel):
+            continue
+        bxs, bys = pxs[sel], pys[sel]
+        d = np.sqrt((bxs - pcx) ** 2 + (bys - pcy) ** 2)
+        j = np.argmax(d)
+        pts.append((float(bxs[j]) / w, float(bys[j]) / h))
+    # The anatomical "tip" is the point farthest from the WHOLE ENTITY
+    # center (spikes/horns point outward from Ziggy's core), not merely the
+    # farthest point from this component's own local centroid.
+    gcx, gcy = global_center
+    tip_i = int(np.argmax([(p[0] - gcx) ** 2 + (p[1] - gcy) ** 2 for p in pts]))
+    return {
+        "center": (pcx / w, pcy / h),
+        "points": pts,
+        "tip": pts[tip_i],
+    }
+
+# Global entity center (all 7 kept components combined) used as the
+# "outward direction" reference for each part's tip.
+gys, gxs = np.where(whole_entity)
+GLOBAL_CENTER = (float(gxs.mean()) / w, float(gys.mean()) / h)
+print(f"\nGlobal entity center: ({GLOBAL_CENTER[0]:.3f}, {GLOBAL_CENTER[1]:.3f})")
+
+parts = {}
+part_names = {
+    30: "halo",
+    55: "rightUpper",
+    73: "leftUpper",
+    423: "core",
+    548: "coreBridge",
+    620: "lowerRightSpike",
+    940: "lowerExtension",
+}
+for lbl in keep_labels:
+    name = part_names.get(lbl, f"part{lbl}")
+    parts[name] = trace_component(labeled == lbl, GLOBAL_CENTER)
+
+with open(OUT / "body_parts.json", "w") as f:
+    json.dump(parts, f, indent=2)
+
+# Overlay visualization: draw every part's traced polygon + its tip point
+overlay = img.copy()
+draw = ImageDraw.Draw(overlay)
+colors = [(0, 255, 90), (255, 230, 0), (0, 217, 255), (255, 90, 220), (140, 255, 0), (255, 140, 0), (140, 90, 255)]
+print("\nTraced parts (name, tip point):")
+for (name, data), color in zip(parts.items(), colors):
+    pts_px = [(p[0] * w, p[1] * h) for p in data["points"]]
+    draw.line(pts_px + [pts_px[0]], fill=color, width=3)
+    tx, ty = data["tip"][0] * w, data["tip"][1] * h
+    draw.ellipse([tx - 8, ty - 8, tx + 8, ty + 8], outline=(255, 0, 0), width=3)
+    print(f"  {name:16s} tip=({data['tip'][0]:.3f}, {data['tip'][1]:.3f})")
+overlay.save(OUT / "parts_overlay.png")
+overlay_small = overlay.resize((w // 2, h // 2))
+overlay_small.save(OUT / "parts_overlay_small.png")
+
+print(f"\nWrote {len(parts)} part polygons to {OUT / 'body_parts.json'}")
+print(f"Overlay saved to {OUT / 'parts_overlay.png'} (half-size: parts_overlay_small.png)")
+
+
