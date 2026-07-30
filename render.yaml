@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: ziggymax-cognitive-agent
+    runtime: docker
+    plan: free
+    dockerfilePath: Dockerfile
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: ziggymax-relational-db
+          property: connectionString
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: ELEVENLABS_API_KEY
+        sync: false
+      - key: ALCHEMY_RPC_URL
+        sync: false
+      - key: WALLET_ADDRESS
+        sync: false
+      - key: ADMIN_TOKEN
+        generateValue: true
+
+databases:
+  - name: ziggymax-relational-db
+    plan: free
+    postgresVersion: 15
+
+

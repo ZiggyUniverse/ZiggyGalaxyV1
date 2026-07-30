@@ -1,0 +1,8 @@
+{
+  "name": "ZiggyMax",
+  "description": "ZiggyMax is an autonomous resource maximiser agent that scans decentralized digital markets, participates in peer-to-peer resource bartering, and sweeps earnings to secure vaults.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+
+

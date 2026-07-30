@@ -1,0 +1,47 @@
+version: '3.8'
+
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      - ENVIRONMENT=production
+      - PORT=3000
+      - DATABASE_URL=postgresql://agent_user:secure_agent_password@db:5432/agent_db
+      - ALCHEMY_RPC_URL=${ALCHEMY_RPC_URL:?Set ALCHEMY_RPC_URL in your environment}
+      - WALLET_ADDRESS=${WALLET_ADDRESS:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:?Set OPENAI_API_KEY in your environment}
+      - ELEVENLABS_API_KEY=${ELEVENLABS_API_KEY:-}
+      - ADMIN_TOKEN=${ADMIN_TOKEN:?Set ADMIN_TOKEN in your environment}
+      - REASONING_MODEL=gpt-4-turbo
+      - VOICE_MODEL=eleven_turbo_v2
+      - VOICE_ID=EXAVITQu4vr4xnSDxMaL
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: always
+
+  db:
+    image: postgres:15-alpine
+    environment:
+      - POSTGRES_USER=agent_user
+      - POSTGRES_PASSWORD=secure_agent_password
+      - POSTGRES_DB=agent_db
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agent_user -d agent_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: always
+
+volumes:
+  postgres_data:
+
+
