@@ -1,0 +1,228 @@
+from sqlalchemy.orm import Session
+
+from backend.settings_model import SettingsModel
+
+
+class SettingsEngine:
+
+    def get(self, db: Session):
+
+        settings = (
+            db.query(SettingsModel)
+            .filter(SettingsModel.id == "default")
+            .first()
+        )
+
+        if settings:
+            return settings
+
+        settings = SettingsModel(
+            id="default"
+        )
+
+        db.add(settings)
+        db.commit()
+        db.refresh(settings)
+
+        return settings
+
+
+    def to_dict(self, settings):
+
+        return {
+
+            "agent": {
+
+                "name":
+                settings.agent_name,
+
+                "personality":
+                settings.personality,
+
+                "mission":
+                settings.mission,
+
+                "autonomous":
+                settings.autonomous,
+
+                "voice":
+                settings.voice_enabled,
+
+                "dailyTarget":
+                settings.daily_target,
+
+                "risk":
+                settings.risk_level,
+
+            },
+
+
+            "wallets": {
+
+                "ethereum":
+                settings.ethereum_wallet,
+
+                "base":
+                settings.base_wallet,
+
+                "polygon":
+                settings.polygon_wallet,
+
+                "bitcoin":
+                settings.bitcoin_wallet,
+
+                "solana":
+                settings.solana_wallet,
+
+                "usdc":
+                settings.usdc_wallet,
+
+            },
+
+
+            "integrations": {
+
+                "openai":
+                settings.openai_enabled,
+
+                "alchemy":
+                settings.alchemy_enabled,
+
+                "pinata":
+                settings.pinata_enabled,
+
+                "github":
+                settings.github_enabled,
+
+                "opensea":
+                settings.opensea_enabled,
+
+            },
+
+
+            "appearance": {
+
+                "theme":
+                settings.theme,
+
+                "accent":
+                settings.accent_colour,
+
+            }
+
+        }
+
+
+    def update(self, db: Session, payload: dict):
+
+        settings = self.get(db)
+
+        #
+        # Agent
+        #
+
+        agent = payload.get("agent", {})
+
+        settings.agent_name = agent.get(
+            "name",
+            settings.agent_name
+        )
+
+        settings.personality = agent.get(
+            "personality",
+            settings.personality
+        )
+
+        settings.mission = agent.get(
+            "mission",
+            settings.mission
+        )
+
+        settings.autonomous = agent.get(
+            "autonomous",
+            settings.autonomous
+        )
+
+        settings.voice_enabled = agent.get(
+            "voice",
+            settings.voice_enabled
+        )
+
+        settings.daily_target = agent.get(
+            "dailyTarget",
+            settings.daily_target
+        )
+
+        settings.risk_level = agent.get(
+            "risk",
+            settings.risk_level
+        )
+
+        #
+        # Wallets
+        #
+
+        wallets = payload.get(
+            "wallets",
+            {}
+        )
+
+        settings.ethereum_wallet = wallets.get(
+            "ethereum",
+            settings.ethereum_wallet
+        )
+
+        settings.base_wallet = wallets.get(
+            "base",
+            settings.base_wallet
+        )
+
+        settings.polygon_wallet = wallets.get(
+            "polygon",
+            settings.polygon_wallet
+        )
+
+        settings.bitcoin_wallet = wallets.get(
+            "bitcoin",
+            settings.bitcoin_wallet
+        )
+
+        settings.solana_wallet = wallets.get(
+            "solana",
+            settings.solana_wallet
+        )
+
+        settings.usdc_wallet = wallets.get(
+            "usdc",
+            settings.usdc_wallet
+        )
+
+        #
+        # Appearance
+        #
+
+        appearance = payload.get(
+            "appearance",
+            {}
+        )
+
+        settings.theme = appearance.get(
+            "theme",
+            settings.theme
+        )
+
+        settings.accent_colour = appearance.get(
+            "accent",
+            settings.accent_colour
+        )
+
+        db.commit()
+
+        db.refresh(settings)
+
+        return settings
+
+
+settings_engine = SettingsEngine()
+
+

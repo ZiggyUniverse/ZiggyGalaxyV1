@@ -1,0 +1,232 @@
+"""
+Ziggy Voice Engine - Professional AI voice with human-like characteristics.
+Uses Eleven Labs TTS for realistic speech synthesis with natural pauses and expressions.
+"""
+
+from datetime import datetime
+import requests
+import json
+import re
+from backend.config import settings
+from backend.logger import logger
+from backend.agent.economy import economy_agent
+
+
+class VoiceEngine:
+    """
+    Professional voice synthesis for Ziggy with:
+    - Natural pauses for complex information
+    - Subtle breathing sounds
+    - Trustworthy, steady tone
+    - Human-like emotional expression
+    """
+
+    def __init__(self):
+        self.enabled = False
+        self.api_key = settings.ELEVENLABS_API_KEY
+        self.voice_id = settings.VOICE_ID
+        self.model = settings.VOICE_MODEL
+        self.base_url = "https://api.elevenlabs.io/v1"
+        self.profiles = [
+            {"id": "neo-m1", "name": "Nova Drift", "gender": "male", "age": "young_adult", "tone": "calm", "voice_id": settings.VOICE_ID, "settings": {"stability": 0.74, "similarity_boost": 0.84, "style": 0.16, "use_speaker_boost": True}},
+            {"id": "neo-m2", "name": "Atlas Lo", "gender": "male", "age": "young_adult", "tone": "warm", "voice_id": settings.VOICE_ID, "settings": {"stability": 0.71, "similarity_boost": 0.82, "style": 0.18, "use_speaker_boost": True}},
+            {"id": "neo-m3", "name": "Kairo Vale", "gender": "male", "age": "young_adult", "tone": "steady", "voice_id": settings.VOICE_ID, "settings": {"stability": 0.8, "similarity_boost": 0.79, "style": 0.1, "use_speaker_boost": True}},
+            {"id": "neo-m4", "name": "Riven Sky", "gender": "male", "age": "young_adult", "tone": "chill", "voice_id": settings.VOICE_ID, "settings": {"stability": 0.66, "similarity_boost": 0.86, "style": 0.22, "use_speaker_boost": True}},
+            {"id": "neo-m5", "name": "Jett Sol", "gender": "male", "age": "young_adult", "tone": "playful", "voice_id": settings.VOICE_ID, "settings": {"stability": 0.69, "similarity_boost": 0.83, "style": 0.28, "use_speaker_boost": True}},
+            {"id": "neo-f1", "name": "Lyra Pulse", "gender": "female", "age": "young_adult", "tone": "clear", "voice_id": settings.VOICE_ID, "settings": {"stability": 0.76, "similarity_boost": 0.81, "style": 0.14, "use_speaker_boost": True}},
+            {"id": "neo-f2", "name": "Mira Flux", "gender": "female", "age": "young_adult", "tone": "cool", "voice_id": settings.VOICE_ID, "settings": {"stability": 0.7, "similarity_boost": 0.85, "style": 0.24, "use_speaker_boost": True}},
+            {"id": "neo-f3", "name": "Nia Vanta", "gender": "female", "age": "young_adult", "tone": "gentle", "voice_id": settings.VOICE_ID, "settings": {"stability": 0.82, "similarity_boost": 0.77, "style": 0.08, "use_speaker_boost": True}},
+            {"id": "neo-f4", "name": "Sera Bloom", "gender": "female", "age": "young_adult", "tone": "bright", "voice_id": settings.VOICE_ID, "settings": {"stability": 0.68, "similarity_boost": 0.84, "style": 0.26, "use_speaker_boost": True}},
+            {"id": "neo-f5", "name": "Vee Orbit", "gender": "female", "age": "young_adult", "tone": "confident", "voice_id": settings.VOICE_ID, "settings": {"stability": 0.73, "similarity_boost": 0.82, "style": 0.2, "use_speaker_boost": True}},
+        ]
+        self.profile_map = {item["id"]: item for item in self.profiles}
+
+        if self.api_key:
+            self.enabled = True
+            logger.info(
+                f"Ziggy voice engine online: {self.model} (Voice ID: {self.voice_id[:8]}...)"
+            )
+        else:
+            logger.warning(
+                "Eleven Labs API key not configured. Text-to-speech will be unavailable."
+            )
+
+    def _add_natural_pauses(self, text: str) -> str:
+        """Use punctuation and phrase cadence to improve natural flow."""
+        compact = " ".join(text.split())
+        compact = compact.replace(" - ", ", ")
+        compact = compact.replace(";", ",")
+        transitions = ["however", "therefore", "meanwhile", "importantly", "specifically"]
+        for token in transitions:
+            compact = compact.replace(f" {token} ", f". {token.capitalize()}, ")
+        if len(compact) > 140:
+            compact = compact.replace(", and", ". And", 1)
+        return compact
+
+    def _sanitize_for_speech(self, text: str) -> str:
+        """Strip non-spoken annotations (guidelines, markdown labels, bracket tags)."""
+        if not text:
+            return ""
+
+        # Remove fenced code blocks and inline markdown markers.
+        cleaned = re.sub(r"```[\s\S]*?```", " ", text)
+        cleaned = cleaned.replace("**", " ").replace("__", " ").replace("`", " ")
+
+        # Remove bracketed annotations like [guideline], [note], (annotation: ...).
+        cleaned = re.sub(r"\[(?:[^\]]{0,120})\]", " ", cleaned)
+        cleaned = re.sub(r"\((?:\s*(?:guideline|annotation|note|instruction)[^)]*)\)", " ", cleaned, flags=re.IGNORECASE)
+
+        # Remove leading label segments often read out loud by TTS.
+        lines = []
+        for raw in cleaned.splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            if re.match(r"^(guidelines?|instructions?|annotation|note)\s*[:\-]", line, flags=re.IGNORECASE):
+                continue
+            line = re.sub(r"^(guidelines?|instructions?|annotation|note)\s*[:\-]\s*", "", line, flags=re.IGNORECASE)
+            lines.append(line)
+
+        cleaned = " ".join(lines)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        return cleaned
+
+    def _adaptive_voice_settings(self, text: str, base: dict) -> dict:
+        out = dict(base)
+        length = len(text)
+        sentence_count = max(1, text.count(".") + text.count("?") + text.count("!"))
+        complexity = length / sentence_count
+        if complexity > 90:
+            out["stability"] = min(1.0, float(out.get("stability", 0.74)) + 0.08)
+            out["style"] = max(0.0, float(out.get("style", 0.14)) - 0.05)
+        elif complexity < 45:
+            out["stability"] = max(0.55, float(out.get("stability", 0.74)) - 0.05)
+            out["style"] = min(0.35, float(out.get("style", 0.14)) + 0.05)
+        return out
+
+    def list_profiles(self) -> list:
+        return [
+            {
+                "id": p["id"],
+                "name": p["name"],
+                "gender": p["gender"],
+                "age": p["age"],
+                "tone": p["tone"],
+            }
+            for p in self.profiles
+        ]
+
+    def _resolve_profile(self, profile: str | None):
+        if profile and profile in self.profile_map:
+            return self.profile_map[profile]
+        return self.profile_map.get("neo-m1")
+
+    def speak(self, text: str, voice_settings: dict = None, profile: str | None = None) -> dict:
+        """
+        Synthesize speech with Eleven Labs.
+        Returns audio stream and metadata for frontend playback.
+        """
+        if not self.enabled:
+            return {
+                "error": "Voice engine not configured",
+                "message": "ELEVENLABS_API_KEY is required",
+            }
+
+        try:
+            cleaned_input = self._sanitize_for_speech(text)
+            if not cleaned_input:
+                cleaned_input = "Ready."
+
+            # Add natural speech characteristics
+            selected = self._resolve_profile(profile)
+            processed_text = self._add_natural_pauses(cleaned_input)
+
+            # Prepare voice settings for trustworthy, steady tone
+            base_settings = voice_settings or selected.get("settings") or {
+                "stability": 0.75,
+                "similarity_boost": 0.85,
+                "style": 0.0,
+                "use_speaker_boost": True,
+            }
+            settings_payload = self._adaptive_voice_settings(processed_text, base_settings)
+
+            headers = {
+                "xi-api-key": self.api_key,
+                "Content-Type": "application/json",
+            }
+
+            payload = {
+                "text": processed_text,
+                "model_id": self.model,
+                "voice_settings": settings_payload,
+            }
+
+            # Call Eleven Labs API
+            target_voice_id = selected.get("voice_id") or self.voice_id
+            url = f"{self.base_url}/text-to-speech/{target_voice_id}"
+            response = economy_agent.request('POST', url, service='elevenlabs', json=payload, headers=headers, timeout=30)
+
+            if response.status_code == 200:
+                logger.info(f"Voice synthesis successful: {len(cleaned_input)} chars")
+                return {
+                    "success": True,
+                    "audio_bytes": response.content,
+                    "content_type": "audio/mpeg",
+                    "text": cleaned_input,
+                    "timestamp": datetime.utcnow().isoformat(),
+                }
+            else:
+                error_msg = f"Eleven Labs API error {response.status_code}: {response.text}"
+                logger.error(error_msg)
+                return {
+                    "error": "Voice synthesis failed",
+                    "details": error_msg,
+                    "status_code": response.status_code,
+                }
+
+        except requests.exceptions.Timeout:
+            return {
+                "error": "Voice synthesis timeout",
+                "message": "Request to Eleven Labs took too long",
+            }
+        except Exception as e:
+            logger.error(f"Voice synthesis exception: {e}")
+            return {"error": "Voice synthesis failed", "details": str(e)}
+
+    def get_available_voices(self) -> dict:
+        """Retrieve available voice options from Eleven Labs."""
+        if not self.enabled:
+            return {"error": "Voice engine not configured"}
+
+        try:
+            headers = {"xi-api-key": self.api_key}
+            url = f"{self.base_url}/voices"
+            response = economy_agent.request('GET', url, service='elevenlabs', headers=headers, timeout=10)
+
+            if response.status_code == 200:
+                return {"voices": response.json()}
+            else:
+                return {
+                    "error": f"Failed to fetch voices: {response.status_code}",
+                    "message": response.text,
+                }
+
+        except Exception as e:
+            return {"error": "Failed to retrieve voices", "details": str(e)}
+
+    def status(self) -> dict:
+        """Return voice engine status."""
+        return {
+            "enabled": self.enabled,
+            "provider": "Eleven Labs",
+            "model": self.model,
+            "voice_id": self.voice_id if self.enabled else None,
+            "profiles": self.list_profiles(),
+            "configured": bool(self.api_key),
+        }
+
+
+# Global instance
+voice_engine = VoiceEngine()
+
+

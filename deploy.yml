@@ -1,0 +1,132 @@
+from sqlalchemy import Column, String, Boolean, Float
+
+from backend.database import Base
+
+
+class SettingsModel(Base):
+
+    __tablename__ = "settings"
+
+    id = Column(
+        String,
+        primary_key=True,
+        default="default"
+    )
+
+    #
+    # Agent
+    #
+
+    agent_name = Column(
+        String,
+        default="Ziggy"
+    )
+
+    personality = Column(
+        String,
+        default="Jarvis"
+    )
+
+    mission = Column(
+        String,
+        default="Create wealth from zero capital."
+    )
+
+    autonomous = Column(
+        Boolean,
+        default=True
+    )
+
+    voice_enabled = Column(
+        Boolean,
+        default=False
+    )
+
+    daily_target = Column(
+        Float,
+        default=500.0
+    )
+
+    risk_level = Column(
+        String,
+        default="adaptive"
+    )
+
+    #
+    # Wallets
+    #
+
+    ethereum_wallet = Column(
+        String,
+        default=""
+    )
+
+    base_wallet = Column(
+        String,
+        default=""
+    )
+
+    polygon_wallet = Column(
+        String,
+        default=""
+    )
+
+    bitcoin_wallet = Column(
+        String,
+        default=""
+    )
+
+    solana_wallet = Column(
+        String,
+        default=""
+    )
+
+    usdc_wallet = Column(
+        String,
+        default=""
+    )
+
+    #
+    # Integrations
+    #
+
+    openai_enabled = Column(
+        Boolean,
+        default=True
+    )
+
+    alchemy_enabled = Column(
+        Boolean,
+        default=True
+    )
+
+    pinata_enabled = Column(
+        Boolean,
+        default=False
+    )
+
+    github_enabled = Column(
+        Boolean,
+        default=True
+    )
+
+    opensea_enabled = Column(
+        Boolean,
+        default=False
+    )
+
+    #
+    # Appearance
+    #
+
+    accent_colour = Column(
+        String,
+        default="#00F5FF"
+    )
+
+    theme = Column(
+        String,
+        default="ziggy-dark"
+    )
+
+

@@ -1,0 +1,252 @@
+from apscheduler.schedulers.background import BackgroundScheduler
+from datetime import datetime, timedelta
+from backend.database import SessionLocal
+from backend.agent import agent_core
+from backend.blockchain import blockchain_client
+from backend.models import BlockchainStateModel, AgentStateModel, ThoughtLogModel, SpecialistAgentStateModel
+from backend.agent.task_engine import task_engine, SPECIALIST_AGENTS
+from backend.features.finance import finance
+from backend.features.research import research
+from backend.features.business_ops import business_ops
+from backend.features.autofinance import autofinance
+from backend.config import settings
+from backend.logger import logger
+
+# Global Background Scheduler
+scheduler = BackgroundScheduler()
+
+
+def _ensure_specialist_rows(db):
+    for agent_id, agent_name in SPECIALIST_AGENTS.items():
+        row = db.query(SpecialistAgentStateModel).filter(SpecialistAgentStateModel.agent_id == agent_id).first()
+        if not row:
+            db.add(SpecialistAgentStateModel(agent_id=agent_id, agent_name=agent_name, is_active=True))
+    db.commit()
+
+
+def _idle_improvement_train(db, state):
+    sequence = [
+        "What can be improved?",
+        "What can be added?",
+        "What can be upgraded?",
+        "Is it positive for the user?",
+        "Check improvement plan.",
+        "Verify the change works.",
+        "Prepare deploy-safe update path.",
+    ]
+    idx = int((state.uptime_seconds or 0) / 10) % len(sequence)
+    note = sequence[idx]
+    db.add(ThoughtLogModel(phase="analysis", thought=f"Idle improvement train: {note}", intensity="low"))
+    db.commit()
+
+    if int(state.autonomy_level or 1) >= 2:
+        existing = [
+            t
+            for t in task_engine.list(db=db, statuses={"proposed", "pending_execution"})
+            if "Autonomy upgrade" in t.get("title", "")
+        ]
+        if not existing:
+            task_engine.create(
+                title="Autonomy upgrade suggestion",
+                details="Review next safe enhancements, verify tests, and prepare deployment checklist.",
+                owner="updater",
+                value_gbp=0,
+                db=db,
+            )
+
+
+def _sync_live_opportunity_tasks(db):
+    signals = []
+    signals.extend(finance.discover_opportunities())
+    research_signals = research.discover_opportunities()
+    signals.extend(research_signals)
+    signals.extend(business_ops.discover_opportunities(research_signals))
+    signals.extend(autofinance.discover_opportunities([]))
+
+    if not signals:
+        return 0
+
+    existing_titles = {
+        t.get("title", "")
+        for t in task_engine.list(db=db, statuses={"proposed", "pending_execution", "executing"})
+    }
+    created = 0
+    for signal in signals[:12]:
+        title = str(signal.get("title", "")).strip()[:180]
+        if not title or title in existing_titles:
+            continue
+        task_engine.create(
+            title=title,
+            details=str(signal.get("details", ""))[:1000],
+            owner=str(signal.get("owner", "scout")),
+            value_gbp=float(signal.get("valueGBP", 0) or 0),
+            db=db,
+        )
+        existing_titles.add(title)
+        created += 1
+    return created
+
+def autonomous_agent_tick():
+    db = SessionLocal()
+
+    try:
+        state = agent_core.get_or_create_state(db)
+        if not state.is_running:
+            state.is_running = True
+            db.commit()
+
+        logger.info("Running autonomous cycle...")
+        result = agent_core.run_autonomous_cycle(db)
+
+        generated = _sync_live_opportunity_tasks(db)
+        if generated:
+            db.add(ThoughtLogModel(phase="analysis", thought=f"Opportunity sync created {generated} proposed tasks.", intensity="low"))
+            db.commit()
+
+        summary = "cycle complete"
+        if isinstance(result, dict):
+            decision = result.get("decision") or {}
+            action = decision.get("action")
+            if action:
+                summary = f"cycle complete: action={action}"
+
+        db.add(ThoughtLogModel(phase="analysis", thought=f"System cycle report: {summary}", intensity="low"))
+        db.commit()
+
+        _idle_improvement_train(db, state)
+    except Exception as e:
+        logger.exception(e)
+    finally:
+        db.close()
+
+
+def specialist_agent_tick(agent_id: str):
+    db = SessionLocal()
+    started = datetime.utcnow()
+    try:
+        _ensure_specialist_rows(db)
+        global_state = agent_core.get_or_create_state(db)
+        row = db.query(SpecialistAgentStateModel).filter(SpecialistAgentStateModel.agent_id == agent_id).first()
+        if not row or not row.is_active or not global_state.is_running:
+            return
+
+        if row.backoff_until and row.backoff_until > started:
+            row.recent_status = "backoff"
+            db.commit()
+            return
+
+        result = agent_core.run_autonomous_cycle(db, owner=agent_id)
+        status = "ok"
+        if isinstance(result, dict):
+            status = str(result.get("status") or result.get("action") or "ok")
+
+        row.cycle_count = int(row.cycle_count or 0) + 1
+        row.last_cycle_at = started
+        row.next_cycle_at = started + timedelta(seconds=int(settings.AGENT_CYCLE_SECONDS or 30))
+        row.recent_action = status
+        row.recent_status = "active"
+        row.recent_result = str(result)
+        row.retry_count = 0
+        row.backoff_seconds = 0
+        row.backoff_until = None
+        row.last_error = None
+        db.commit()
+    except Exception as e:
+        logger.exception(f"Specialist cycle failed for {agent_id}: {e}")
+        row = db.query(SpecialistAgentStateModel).filter(SpecialistAgentStateModel.agent_id == agent_id).first()
+        if row:
+            retry_count = int(row.retry_count or 0) + 1
+            max_retries = max(1, int(getattr(settings, 'SPECIALIST_MAX_RETRIES', 5) or 5))
+            base = max(1, int(getattr(settings, 'SPECIALIST_RETRY_BASE_SECONDS', 5) or 5))
+            cap = max(base, int(getattr(settings, 'SPECIALIST_RETRY_MAX_SECONDS', 300) or 300))
+            backoff = min(cap, base * (2 ** max(0, retry_count - 1)))
+            row.recent_status = "error"
+            row.recent_result = str(e)
+            row.last_error = str(e)
+            row.retry_count = retry_count
+            row.backoff_seconds = backoff
+            row.backoff_until = started + timedelta(seconds=backoff)
+            if retry_count >= max_retries:
+                row.is_active = False
+                row.recent_status = "halted"
+            db.commit()
+    finally:
+        db.close()
+
+
+def blockchain_telemetry_sync():
+    """Syncs live gas price and block number data from Alchemy to the DB."""
+    db = SessionLocal()
+    try:
+        state = db.query(AgentStateModel).filter(AgentStateModel.id == "default_agent").first()
+        telemetry = blockchain_client.fetch_live_telemetry(state.wallet_address if state else None)
+        if telemetry["active"]:
+            b_state = db.query(BlockchainStateModel).filter(BlockchainStateModel.id == "ethereum_mainnet").first()
+            if not b_state:
+                b_state = BlockchainStateModel(id="ethereum_mainnet")
+                db.add(b_state)
+            
+            b_state.last_block_number = telemetry["block_number"]
+            b_state.gas_price_gwei = telemetry["gas_price_gwei"]
+            b_state.wallet_balance_eth = telemetry["wallet_balance_eth"]
+            db.commit()
+            logger.info("Successfully persisted latest Alchemy blockchain network metrics to DB.")
+    except Exception as e:
+        logger.error(f"Error syncing blockchain telemetry: {e}")
+    finally:
+        db.close()
+
+
+def uptime_tracker():
+    """Increments the active agent's uptime metric by 10-second intervals."""
+    db = SessionLocal()
+    try:
+        state = db.query(AgentStateModel).filter(AgentStateModel.id == "default_agent").first()
+        if state and state.is_running:
+            state.uptime_seconds += 10
+            db.commit()
+    except Exception as e:
+        logger.error(f"Uptime tracker failed: {e}")
+    finally:
+        db.close()
+
+
+def start_scheduler():
+    """Starts the background scheduler loop with configured job intervals."""
+    if not scheduler.running:
+        logger.info("Initializing APScheduler Background Engine...")
+        
+        # External polling is aligned to the economy agent's 30-second window.
+        scheduler.add_job(blockchain_telemetry_sync, 'interval', seconds=30, id='blockchain_sync')
+        
+        # 2. Run agent trade cycle every 30 seconds
+        scheduler.add_job(autonomous_agent_tick, 'interval', seconds=settings.AGENT_CYCLE_SECONDS, id='agent_cycle', replace_existing=True)
+
+        # 2b. Run each specialist agent independently every 30 seconds (staggered starts).
+        interval = int(settings.AGENT_CYCLE_SECONDS or 30)
+        count = max(1, len(SPECIALIST_AGENTS))
+        for idx, agent_id in enumerate(SPECIALIST_AGENTS.keys()):
+            offset = int((interval * idx) / count)
+            scheduler.add_job(
+                specialist_agent_tick,
+                'interval',
+                seconds=interval,
+                args=[agent_id],
+                id=f'agent_cycle_{agent_id}',
+                replace_existing=True,
+                next_run_time=datetime.utcnow() + timedelta(seconds=offset),
+            )
+        
+        # 3. Track active system uptime every 10 seconds
+        scheduler.add_job(uptime_tracker, 'interval', seconds=10, id='uptime_tracker', replace_existing=True)
+        
+        scheduler.start()
+        logger.info("Background tasks scheduled successfully.")
+
+def shutdown_scheduler():
+    """Safely terminates all scheduled jobs and background threads."""
+    if scheduler.running:
+        scheduler.shutdown()
+        logger.info("APScheduler safely shut down.")
+
+
