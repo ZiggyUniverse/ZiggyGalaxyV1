@@ -1289,6 +1289,49 @@ def agents():
     return {"agents": [{"id": key, "name": name, "status": "ready"} for key, name in SPECIALIST_AGENTS.items()]}
 
 
+@app.get("/api/features/summary")
+def features_summary():
+    """Return a summary of available feature categories and their statuses."""
+    try:
+        from backend.settings import settings as _settings
+        integrations_active = _settings.get_active_integrations() if hasattr(_settings, 'get_active_integrations') else []
+    except Exception:
+        integrations_active = []
+
+    return {
+        "core": {
+            "brain": True,
+            "memory": True,
+            "reasoning": True,
+            "orchestrator": True,
+        },
+        "agents": list(SPECIALIST_AGENTS.keys()),
+        "integrations": {
+            "youtube": False,
+            "discord": False,
+            "github": True,
+            "stripe": False,
+            "blockchain": True,
+        },
+        "voice": {
+            "tts": True,
+            "stt": True,
+            "wake_word": False,
+        },
+        "finance": {
+            "wallet": True,
+            "ledger": True,
+            "autofinance": True,
+            "crypto_monitor": True,
+        },
+        "deploy": {
+            "installer": True,
+            "apk_builder": False,
+            "usb_imaging": False,
+        },
+    }
+
+
 @app.get("/api/agents/telemetry")
 def agents_telemetry(db: Session = Depends(get_db)):
     state = agent_core.get_or_create_state(db)
